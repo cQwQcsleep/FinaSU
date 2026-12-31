@@ -183,6 +183,42 @@ fn restart_after_failed_soft_reboot(reason: &str) -> anyhow::Error {
     )
 }
 
+const SCUDO_RESIDUE_PATHS: &[&str] = &[
+    "/data/local/tmp/.scudo",
+    "/data/local/tmp/scudo",
+    "/data/local/tmp/.scudo-cache",
+    "/data/misc/scudo",
+    "/data/misc/trace/scudo",
+];
+
+fn clean_scudo_residue() {
+    for path in SCUDO_RESIDUE_PATHS {
+        let p = Path::new(path);
+        match std::fs::symlink_metadata(p) {
+            Ok(meta) => {
+                let result = if meta.is_dir() {
+                    std::fs::remove_dir_all(p)
+                } else {
+                    std::fs::remove_file(p)
+                };
+                match result {
+                    Ok(()) => info!("removed Scudo residue: {path}"),
+                    Err(e) => warn!("failed to remove Scudo residue {path}: {e}"),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!("cannot inspect Scudo residue {path}: {e}"),
+        }
+    }
+}
+
+fn reset_c2ax_kernel_state() {
+    // Feature ID 16 is the C2AX soft-reboot trigger (kernel state reset).
+    if let Err(e) = crate::ksucalls::set_feature(16, 1) {
+        warn!("c2ax soft-reboot kernel reset failed: {e:#}");
+    }
+}
+
 pub fn soft_reboot() -> Result<()> {
     // check it avoid user click "soft_reboot" in manager when version mismatch
     if let Err(e) = ksucalls::ensure_uapi_version_matched() {
@@ -203,6 +239,8 @@ pub fn soft_reboot() -> Result<()> {
     crate::startup_epoch::retain_operation_lock(operation_lock)?;
 
     info!("emulating soft_reboot!");
+    clean_scudo_residue();
+    reset_c2ax_kernel_state();
     if let Err(e) = reset_boot_completed() {
         warn!("reset boot completed failed: {e}");
     }
