@@ -299,15 +299,15 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         ret = -ENOENT;
         goto out_unlock;
     }
-    unsigned long heads_size = sizeof(struct security_hook_heads);
-    if (!kallsyms_lookup_size_offset(heads_addr, &heads_size, NULL)) {
-        pr_warn("lookup head size failed");
+    if (hook->head_offset + sizeof(struct hlist_head) > sizeof(struct security_hook_heads)) {
+        pr_err("lsm_hook: invalid head_offset 0x%lx\n", hook->head_offset);
+        ret = -EINVAL;
+        goto out_unlock;
     }
-
-    head = (struct hlist_head *)heads_addr;
-    struct hlist_head *head_end = (struct hlist_head *)(heads_addr + heads_size);
-    pr_info("heads_addr 0x%lx head_offset 0x%lx heads_size %ld hook_offset 0x%lx\n", (unsigned long)heads_addr,
-            hook->head_offset, heads_size, hook->hook_offset);
+    head = (struct hlist_head *)((char *)heads_addr + hook->head_offset);
+    struct hlist_head *head_end = head + 1;
+    pr_info("heads_addr 0x%lx head_offset 0x%lx hook_offset 0x%lx\n", (unsigned long)heads_addr, hook->head_offset,
+            hook->hook_offset);
 
     for (; head < head_end; head++) {
         hlist_for_each_entry (entry, head, list) {

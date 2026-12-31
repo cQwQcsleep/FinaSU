@@ -45,8 +45,15 @@ bool ksu_syscall_redirect_pin_module(void)
 // sys_enter handler: redirect hooked syscalls to the dispatcher
 static void ksu_sys_enter_handler(void *data, struct pt_regs *regs, long id)
 {
+#ifdef CONFIG_KSU_SUSFS
+    // ksud pushes SUSFS rules through the reboot magic from uid 0 even when it
+    // is not marked, so keep that syscall routed to the dispatcher as well.
+    if (!ksu_task_marked(current) && id != __NR_reboot)
+        return;
+#else
     if (!ksu_task_marked(current))
         return;
+#endif
 
 #if defined(__x86_64__)
     if (unlikely(in_compat_syscall()))
@@ -266,12 +273,11 @@ int __init ksu_syscall_hook_manager_init(void)
         return -ENOENT;
     }
 
-    // Register syscall hooks via dispatcher
-#ifndef CONFIG_KSU_SUSFS
+    // Register syscall hooks via dispatcher. This file is only built for the
+    // tracepoint backend, so setresuid must stay hooked even with CONFIG_KSU_SUSFS.
     err = ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);
     if (err)
         ret = err;
-#endif
     err = ksu_register_syscall_hook(__NR_execve, ksu_hook_execve);
     if (err)
         ret = err;
@@ -284,6 +290,11 @@ int __init ksu_syscall_hook_manager_init(void)
     err = ksu_register_syscall_hook(__NR_faccessat, ksu_hook_faccessat);
     if (err)
         ret = err;
+#ifdef CONFIG_KSU_SUSFS
+    err = ksu_register_syscall_hook(__NR_reboot, ksu_hook_reboot);
+    if (err)
+        ret = err;
+#endif
 
 #if defined(CONFIG_HAVE_SYSCALL_TRACEPOINTS) && defined(CONFIG_TRACEPOINTS)
     err = ksu_register_sys_enter();
@@ -309,13 +320,14 @@ void __exit ksu_syscall_hook_manager_exit(void)
     }
 #endif
 
-#ifndef CONFIG_KSU_SUSFS
     ksu_unregister_syscall_hook(__NR_setresuid);
-#endif
     ksu_unregister_syscall_hook(__NR_execve);
     ksu_unregister_syscall_hook(__NR_execveat);
     ksu_unregister_syscall_hook(__NR_newfstatat);
     ksu_unregister_syscall_hook(__NR_faccessat);
+#ifdef CONFIG_KSU_SUSFS
+    ksu_unregister_syscall_hook(__NR_reboot);
+#endif
 
     ksu_syscall_hook_exit();
 

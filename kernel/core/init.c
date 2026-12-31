@@ -43,6 +43,7 @@
 #include "feature/uts_view.h"
 #include "feature/mount_view_filter.h"
 #include "feature/path_hide.h"
+#include "feature/c2ax_hardening.h"
 #include "infra/symbol_resolver.h"
 #include "preinit/preinit.h"
 
@@ -195,6 +196,7 @@ int __init kernelsu_init(void)
     ksu_avc_spoof_init();
     ksu_mvf_init();
     ksu_path_hide_init();
+    ksu_c2ax_hardening_init();
     if (ksu_uts_view_init())
         pr_info("uts_view: feature unavailable\n");
     if (ksu_netisolate_init())
@@ -285,6 +287,7 @@ int __init kernelsu_init(void)
 void __exit kernelsu_exit(void)
 {
     ksu_netisolate_exit();
+    ksu_c2ax_hardening_exit();
     ksu_path_hide_exit();
 
     // Phase 1: Stop all hooks first to prevent new callbacks

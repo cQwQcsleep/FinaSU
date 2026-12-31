@@ -22,6 +22,12 @@ kernelsu-objs := $(filter-out feature/kernel_umount.o,$(kernelsu-objs))
 ccflags-y += -DKSU_NO_PATH_UMOUNT
 endif
 
+ksu-selinux-ss-state := $(shell \
+    grep -qw 'struct selinux_ss' $(ksu-selinux-dir)/ss/services.h && \
+    grep -Eq '^[[:space:]]*struct[[:space:]]+policydb[[:space:]]+policydb[[:space:]]*;' $(ksu-selinux-dir)/ss/services.h && \
+    grep -Eq '^[[:space:]]*rwlock_t[[:space:]]+policy_rwlock[[:space:]]*;' $(ksu-selinux-dir)/ss/services.h && \
+    grep -Eq '^[[:space:]]*u32[[:space:]]+latest_granting[[:space:]]*;' $(ksu-selinux-dir)/ss/services.h && echo y)
+
 ifeq ($(shell grep -qw selinux_state $(ksu-selinux-dir)/include/security.h && echo y),)
 ksu-selinux-global-layout := $(shell \
     grep -Eq '^struct[[:space:]]+policydb[[:space:]]+policydb[[:space:]]*;' $(ksu-selinux-dir)/ss/services.c && \
@@ -33,6 +39,15 @@ $(error Unsupported global SELinux policy layout)
 endif
 kernelsu-objs := $(filter-out feature/selinux_hide.o,$(kernelsu-objs))
 ccflags-y += -DKSU_LEGACY_SELINUX -DKSU_SELINUX_GLOBAL_STATE
+else ifeq ($(ksu-selinux-ss-state),y)
+ksu-selinux-fs-prefix = $(shell sed -n '/^struct $(1) {/,/struct mutex mutex;/p' $(2) | sed '1d; s/[[:space:]]//g')
+ifeq ($(call ksu-selinux-fs-prefix,selinux_fs_info,$(ksu-selinux-dir)/selinuxfs.c),)
+$(error Missing legacy selinuxfs mutex)
+endif
+ifneq ($(call ksu-selinux-fs-prefix,selinux_fs_info,$(ksu-selinux-dir)/selinuxfs.c),$(call ksu-selinux-fs-prefix,ksu_selinux_fs_info,$(KSU_KERNEL_DIR)/compat/selinux_policy.h))
+$(error Unsupported legacy selinuxfs mutex layout)
+endif
+ccflags-y += -DKSU_LEGACY_SELINUX -DKSU_LEGACY_SELINUX_SS_STATE
 else ifeq ($(shell grep -qw policy_mutex $(ksu-selinux-dir)/include/security.h && echo y),)
 ifneq ($(shell grep -qw policy_rwlock $(ksu-selinux-dir)/ss/services.h && echo y),)
 ksu-selinux-fs-prefix = $(shell sed -n '/^struct $(1) {/,/struct mutex mutex;/p' $(2) | sed '1d; s/[[:space:]]//g')

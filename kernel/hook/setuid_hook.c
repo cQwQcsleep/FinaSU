@@ -88,16 +88,25 @@ int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)
 {
     (void)suid;
 #ifdef CONFIG_KSU_SUSFS
+#ifdef CONFIG_KSU_HOOK_SUSFS_INLINE
+    /* Inline kernel hooks call us before the credential update. */
     uid_t old_uid = current_uid().val;
+    uid_t new_uid = ruid;
+#else
+    /* Tracepoint hook calls us after the credential update with
+     * (old_uid, new_uid, new_uid). */
+    uid_t old_uid = ruid;
+    uid_t new_uid = euid;
+#endif
 
     if (susfs_is_current_zygote_domain())
-        ksu_handle_susfs_setresuid(old_uid, ruid, false);
+        ksu_handle_susfs_setresuid(old_uid, new_uid, false);
     else if (susfs_is_current_zygote_next_domain())
-        ksu_handle_susfs_setresuid(old_uid, ruid, true);
+        ksu_handle_susfs_setresuid(old_uid, new_uid, true);
     else
         return 0;
 
-    ksu_uts_view_on_setresuid(old_uid, ruid);
+    ksu_uts_view_on_setresuid(old_uid, new_uid);
     return 0;
 #else
     uid_t old_uid = ruid;

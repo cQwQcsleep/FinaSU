@@ -51,12 +51,20 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
     if (pud_leaf(*pud)) {
         return __pud_to_phys(*pud) + ((addr & ~PUD_MASK));
     }
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0)
+    if (pud_sect(*pud)) {
+        return __pud_to_phys(*pud) + (addr & ~PUD_MASK);
+    }
 #endif
 
     pmd = pmd_offset(pud, addr);
 #if defined(pmd_leaf)
     if (pmd_leaf(*pmd)) {
         return __pmd_to_phys(*pmd) + ((addr & ~PMD_MASK));
+    }
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 4, 0)
+    if (pmd_sect(*pmd)) {
+        return __pmd_to_phys(*pmd) + (addr & ~PMD_MASK);
     }
 #endif
 

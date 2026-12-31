@@ -2,6 +2,7 @@
 #define __KSU_H_KLOG
 
 #include <linux/printk.h>
+#include <linux/version.h>
 
 #ifdef pr_fmt
 #undef pr_fmt

@@ -3,7 +3,9 @@
 #include <linux/uaccess.h>
 #include <linux/types.h>
 #include <linux/version.h>
+#include <linux/err.h>
 #include <linux/lockdep.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -23,6 +25,37 @@ struct selinux_policy *backup_sepolicy;
 
 #ifdef KSU_LEGACY_SELINUX
 #include "compat/selinux_policy.h"
+
+static void ksu_backup_sepolicy_legacy(void)
+{
+    struct selinux_ss *ss = selinux_state.ss;
+    int ret;
+
+    if (backup_sepolicy || !ss)
+        return;
+    backup_sepolicy = ksu_dup_sepolicy(ss);
+    if (IS_ERR_OR_NULL(backup_sepolicy)) {
+        pr_err("failed to create backup sepolicy\n");
+        backup_sepolicy = NULL;
+        return;
+    }
+    backup_sepolicy->sidtab = kzalloc(sizeof(*backup_sepolicy->sidtab), GFP_KERNEL);
+    if (!backup_sepolicy->sidtab) {
+        pr_err("failed to alloc backup sidtab\n");
+        ksu_destroy_sepolicy(backup_sepolicy);
+        backup_sepolicy = NULL;
+        return;
+    }
+    ret = policydb_load_isids(&backup_sepolicy->policydb, backup_sepolicy->sidtab);
+    if (ret) {
+        pr_err("failed to load isids for backup sepolicy: %d!\n", ret);
+        kfree(backup_sepolicy->sidtab);
+        ksu_destroy_sepolicy(backup_sepolicy);
+        backup_sepolicy = NULL;
+        return;
+    }
+    pr_info("backup sepolicy success! latest_granting=%d\n", backup_sepolicy->latest_granting);
+}
 #endif
 
 #ifdef KSU_SUSFS_HAS_TYPE_REGISTRATION
@@ -71,6 +104,7 @@ void apply_kernelsu_rules()
         pr_err("failed to copy SELinux policy: %d\n", ret);
         return;
     }
+    ksu_backup_sepolicy_legacy();
     db = &transaction.db;
 #else
     mutex_lock(&selinux_state.policy_mutex);
@@ -192,8 +226,17 @@ void apply_kernelsu_rules()
     if (ret)
         pr_err("failed to serialize SELinux policy: %d\n", ret);
 #ifdef KSU_LEGACY_SELINUX
-    if (!ret)
-        reset_avc_cache(ksu_legacy_policy_install(&transaction));
+    if (!ret) {
+        struct selinux_ss *ss = selinux_state.ss;
+        u32 seqno = ksu_legacy_policy_install(&transaction);
+
+        if (!ksu_set_original_types(&ss->policydb, backup_sepolicy ? &backup_sepolicy->policydb : NULL, seqno))
+            pr_warn("failed to save original type metadata, use backup lookups\n");
+        reset_avc_cache(seqno);
+#ifdef CONFIG_KSU_SUSFS
+        susfs_set_batch_sid();
+#endif
+    }
     ksu_legacy_policy_end(&transaction);
 #else
     if (ret) {
@@ -589,7 +632,20 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     if (ret)
         goto out_drop_new_policy;
 #ifdef KSU_LEGACY_SELINUX
-    reset_avc_cache(ksu_legacy_policy_install(&transaction));
+    {
+        struct selinux_ss *ss = selinux_state.ss;
+        u32 old_gen = ss->latest_granting;
+        u32 new_gen = ksu_legacy_policy_install(&transaction);
+
+        if (!ksu_advance_original_types(&ss->policydb, &ss->policydb, old_gen, new_gen)) {
+            if (!backup_sepolicy || !ksu_set_original_types(&ss->policydb, &backup_sepolicy->policydb, new_gen))
+                pr_warn("failed to carry original type metadata, use backup lookups\n");
+        }
+        reset_avc_cache(new_gen);
+#ifdef CONFIG_KSU_SUSFS
+        susfs_set_batch_sid();
+#endif
+    }
 #else
 #if !defined(CONFIG_KSU_SUSFS) || !defined(KSU_SUSFS_HAS_TYPE_REGISTRATION)
     pol->latest_granting = old_pol->latest_granting + 1;

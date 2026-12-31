@@ -46,6 +46,22 @@
 
 #define KSU_SELINUX_HIDE_AVAILABLE (IS_ENABLED(KSU_SELINUX_HIDE_RUNTIME) || IS_ENABLED(KSU_SUSFS_HAS_SELINUX_HOOKS))
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+#include <linux/flex_array.h>
+#define sidtab_entry sidtab_entry_leaf
+#define ksu_status_lock (selinux_state.ss->status_lock)
+#define ksu_status_page (selinux_state.ss->status_page)
+#define ksu_type_attr_map(db, idx) ((struct ebitmap *)flex_array_get((db)->type_attr_map_array, (idx)))
+#define ksu_type_val_to_struct(db, idx) ((struct type_datum *)flex_array_get_ptr((db)->type_val_to_struct_array, (idx)))
+#define ksu_live_policy() (selinux_state.ss)
+#else
+#define ksu_status_lock (selinux_state.status_lock)
+#define ksu_status_page (selinux_state.status_page)
+#define ksu_type_attr_map(db, idx) (&(db)->type_attr_map_array[(idx)])
+#define ksu_type_val_to_struct(db, idx) ((db)->type_val_to_struct[(idx)])
+#define ksu_live_policy() rcu_dereference(selinux_state.policy)
+#endif
+
 static DEFINE_MUTEX(selinux_hide_mutex);
 bool ksu_selinux_hide_enabled __read_mostly = false;
 bool ksu_selinux_hide_running __read_mostly = false;
@@ -574,7 +590,7 @@ static int security_sidtab_hash_stats_filtered(struct selinux_policy *backup, ch
     int max_chain_len = 0;
 
     rcu_read_lock();
-    policy = rcu_dereference(selinux_state.policy);
+    policy = ksu_live_policy();
     if (unlikely(!policy || !policy->sidtab)) {
         rcu_read_unlock();
         return -EINVAL;
@@ -669,15 +685,15 @@ static struct page *fake_status = NULL;
 static void initialize_fake_status(void)
 #endif
 {
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(&ksu_status_lock);
     if (fake_status)
         goto out;
-    if (!selinux_state.status_page) {
+    if (!ksu_status_page) {
         pr_warn("initialize_fake_status: status_page not exist\n");
         goto out;
     }
 
-    struct selinux_kernel_status *status = page_address(selinux_state.status_page);
+    struct selinux_kernel_status *status = page_address(ksu_status_page);
     if (!status->enforcing && !ksu_late_loaded) {
         pr_warn("initialize_fake_status: skip not enforcing\n");
         goto out;
@@ -713,7 +729,7 @@ static void initialize_fake_status(void)
             new_status->policyload, new_status->enforcing);
 
 out:
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(&ksu_status_lock);
 }
 
 typedef int (*sel_open_handle_status_fn)(struct inode *inode, struct file *filp);
@@ -979,7 +995,8 @@ void ksu_selinux_hide_handle_second_stage()
     initialize_fake_status();
     // https://github.com/torvalds/linux/blame/e8c2f9fdadee7cbc75134dc463c1e0d856d6e5c7/security/selinux/selinuxfs.c#L2014
     if (fake_status) {
-        static_key_disable(&fake_status_initialize_key.key);
+        if (static_key_enabled(&fake_status_initialize_key.key))
+            static_key_disable(&fake_status_initialize_key.key);
     } else {
         pr_warn("selinux_hide: fake status need late initialization\n");
     }
@@ -987,7 +1004,8 @@ void ksu_selinux_hide_handle_second_stage()
 
 void ksu_selinux_hide_handle_post_fs_data()
 {
-    static_key_disable(&fake_status_initialize_key.key);
+    if (static_key_enabled(&fake_status_initialize_key.key))
+        static_key_disable(&fake_status_initialize_key.key);
     if (!fake_status) {
         pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
     }
@@ -1044,11 +1062,11 @@ void __exit ksu_selinux_hide_exit()
     mutex_unlock(&selinux_hide_mutex);
     if (KSU_SELINUX_HIDE_AVAILABLE)
         ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);
-    mutex_lock(&selinux_state.status_lock);
+    mutex_lock(&ksu_status_lock);
     if (fake_status)
         __free_page(fake_status);
     fake_status = NULL;
-    mutex_unlock(&selinux_state.status_lock);
+    mutex_unlock(&ksu_status_lock);
 }
 
 void ksu_selinux_hide_drop_backup_if_unused()
@@ -1221,7 +1239,7 @@ retry:
     rcu_read_lock();
     policydb = &policy->policydb;
     sidtab = policy->sidtab;
-    orig_policy = rcu_dereference(selinux_state.policy);
+    orig_policy = ksu_live_policy();
     orig_policydb = &orig_policy->policydb;
     orig_sidtab = orig_policy->sidtab;
 
@@ -1360,7 +1378,7 @@ static int security_context_to_sid_live(const char *scontext, u32 scontext_len, 
     *sid = SECSID_NULL;
 retry:
     rcu_read_lock();
-    policy = rcu_dereference(selinux_state.policy);
+    policy = ksu_live_policy();
     rc = backup_string_to_context_struct(&backup_sepolicy->policydb, &policy->policydb, backup_sepolicy->sidtab,
                                          scontext2, &context, policy->latest_granting, SECSID_NULL);
     if (rc)
@@ -1433,6 +1451,7 @@ static int context_struct_to_string(struct policydb *p, struct context *context,
     return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 static int sidtab_entry_to_string(struct policydb *p, struct sidtab *sidtab, struct sidtab_entry *entry,
                                   char **scontext, u32 *scontext_len)
 {
@@ -1446,13 +1465,13 @@ static int sidtab_entry_to_string(struct policydb *p, struct sidtab *sidtab, str
         sidtab_sid2str_put(sidtab, entry, *scontext, *scontext_len);
     return rc;
 }
+#endif
 
 static int security_sid_to_context_with_policy(struct selinux_policy *policy, u32 sid, char **scontext,
                                                u32 *scontext_len)
 {
     struct policydb *policydb;
     struct sidtab *sidtab;
-    struct sidtab_entry *entry;
     int rc = 0;
 
     if (scontext)
@@ -1464,18 +1483,25 @@ static int security_sid_to_context_with_policy(struct selinux_policy *policy, u3
     policydb = &policy->policydb;
     sidtab = policy->sidtab;
 
-    // removed: force
-    entry = sidtab_search_entry(sidtab, sid);
-    if (!entry) {
-        pr_err("SELinux: %s:  unrecognized SID %d\n", __func__, sid);
-        rc = -EINVAL;
-        goto out_unlock;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+    {
+        struct context *entry = sidtab_search(sidtab, sid);
+        if (!entry) {
+            pr_err("SELinux: %s:  unrecognized SID %d\n", __func__, sid);
+            return -EINVAL;
+        }
+        rc = context_struct_to_string(policydb, entry, scontext, scontext_len);
     }
-    // removed: only_invalid
-
-    rc = sidtab_entry_to_string(policydb, sidtab, entry, scontext, scontext_len);
-
-out_unlock:
+#else
+    {
+        struct sidtab_entry *entry = sidtab_search_entry(sidtab, sid);
+        if (!entry) {
+            pr_err("SELinux: %s:  unrecognized SID %d\n", __func__, sid);
+            return -EINVAL;
+        }
+        rc = sidtab_entry_to_string(policydb, sidtab, entry, scontext, scontext_len);
+    }
+#endif
     return rc;
 }
 
@@ -1508,13 +1534,13 @@ static void __nocfi type_attribute_bounds_av(struct policydb *policydb, struct c
     struct type_datum *target;
     u32 masked = 0;
 
-    source = policydb->type_val_to_struct[scontext->type - 1];
+    source = ksu_type_val_to_struct(policydb, scontext->type - 1);
     BUG_ON(!source);
 
     if (!source->bounds)
         return;
 
-    target = policydb->type_val_to_struct[tcontext->type - 1];
+    target = ksu_type_val_to_struct(policydb, tcontext->type - 1);
     BUG_ON(!target);
 
     memset(&lo_avd, 0, sizeof(lo_avd));
@@ -1759,8 +1785,8 @@ static void context_struct_compute_av(struct policydb *policydb, struct context 
      */
     avkey.target_class = tclass;
     avkey.specified = AVTAB_AV | AVTAB_XPERMS;
-    sattr = &policydb->type_attr_map_array[scontext->type - 1];
-    tattr = &policydb->type_attr_map_array[tcontext->type - 1];
+    sattr = ksu_type_attr_map(policydb, scontext->type - 1);
+    tattr = ksu_type_attr_map(policydb, tcontext->type - 1);
     ebitmap_for_each_positive_bit(sattr, snode, i)
     {
         ebitmap_for_each_positive_bit(tattr, tnode, j)
@@ -1847,7 +1873,7 @@ static int __nocfi security_compute_av_user_with_policy(struct selinux_policy *p
     policydb = &policy->policydb;
 
     rcu_read_lock();
-    live_policy = rcu_dereference(selinux_state.policy);
+    live_policy = ksu_live_policy();
     s_sidtab = s_from_backup ? policy->sidtab : (live_policy ? live_policy->sidtab : NULL);
     t_sidtab = t_from_backup ? policy->sidtab : (live_policy ? live_policy->sidtab : NULL);
 

@@ -5,6 +5,7 @@
 #include "ss/policydb.h"
 #include "ss/services.h"
 #include <linux/gfp.h>
+#include <linux/mm.h>
 #include <linux/printk.h>
 #include <linux/rcupdate.h>
 #include <linux/seqlock.h>
@@ -1511,5 +1512,72 @@ struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol)
         return ERR_PTR(ret);
     }
     return new_pol;
+}
+#else
+/*
+ * 4.19 keeps the live policy in selinux_state.ss and mutates it in place.
+ * ksu_dup_sepolicy() is still needed to keep a pristine backup copy for
+ * selinux_hide, so serialize/deserialize the policydb like FinaSU does on
+ * newer kernels. sidtab is left for the caller to allocate and populate.
+ */
+void ksu_destroy_sepolicy(struct selinux_policy *pol)
+{
+    if (!pol)
+        return;
+    policydb_destroy(&pol->policydb);
+    kfree(pol);
+}
+
+struct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol)
+{
+    int ret;
+    size_t len;
+    struct selinux_policy *new_pol;
+    struct policy_file fp;
+    void *data;
+
+    if (!old_pol)
+        return ERR_PTR(-EINVAL);
+
+    len = old_pol->policydb.len + (size_t)old_pol->policydb.p_types.nprim * (sizeof(u32) + sizeof(u64));
+    if (len < SZ_64K)
+        len = SZ_64K;
+
+    data = vmalloc(len);
+    if (!data)
+        return ERR_PTR(-ENOMEM);
+
+    fp.data = data;
+    fp.len = len;
+    ret = policydb_write(&old_pol->policydb, &fp);
+    if (ret) {
+        pr_err("sepolicy: policydb_write: %d\n", ret);
+        goto out_free_data;
+    }
+    len -= fp.len;
+
+    new_pol = kzalloc(sizeof(*new_pol), GFP_KERNEL);
+    if (!new_pol) {
+        ret = -ENOMEM;
+        goto out_free_data;
+    }
+
+    fp.data = data;
+    fp.len = len;
+    ret = policydb_read(&new_pol->policydb, &fp);
+    if (ret) {
+        pr_err("sepolicy: policydb_read: %d\n", ret);
+        kfree(new_pol);
+        goto out_free_data;
+    }
+    new_pol->policydb.len = len;
+    new_pol->latest_granting = old_pol->latest_granting;
+    new_pol->sidtab = old_pol->sidtab;
+    kvfree(data);
+    return new_pol;
+
+out_free_data:
+    kvfree(data);
+    return ERR_PTR(ret);
 }
 #endif

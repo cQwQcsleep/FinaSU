@@ -16,6 +16,9 @@ enum ksu_feature_id {
     KSU_FEATURE_DYNAMIC_MANAGER_GRANTS = 8,
     KSU_FEATURE_UTS_VIEW = 9,
     KSU_FEATURE_MOUNT_VIEW_FILTER = 10,
+    /* IDs 11-15 are reserved for the always-on C2AX passive hardening suite
+     * (no user-visible switches). */
+    KSU_FEATURE_C2AX_SOFT_REBOOT = 16,
 
     KSU_FEATURE_MAX
 };

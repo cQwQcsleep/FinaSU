@@ -2,8 +2,21 @@
 #define __KSU_H_SEPOLICY
 
 #include <linux/types.h>
+#include <linux/version.h>
 
 #include "ss/policydb.h"
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)
+#ifndef symtab_search
+#define symtab_search(s, name) hashtab_search((s)->table, name)
+#endif
+#endif
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+#include "ss/services.h"
+/* 4.19 stores the live policy in selinux_state.ss (struct selinux_ss). */
+#define selinux_policy selinux_ss
+#endif
 
 int ksu_copy_policydb(struct policydb *new_db, struct policydb *old_db);
 int ksu_update_policydb_len(struct policydb *db);

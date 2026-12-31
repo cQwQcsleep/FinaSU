@@ -5,7 +5,7 @@
 
 struct file;
 
-#if defined(KSU_LEGACY_SELINUX) || defined(KSU_NO_LSM_HOOKS)
+#if (defined(KSU_LEGACY_SELINUX) && !defined(KSU_LEGACY_SELINUX_SS_STATE)) || defined(KSU_NO_LSM_HOOKS)
 static inline void ksu_selinux_hide_init(void)
 {
 }

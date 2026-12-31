@@ -144,3 +144,25 @@ long __nocfi ksu_hook_setresuid(int orig_nr, const struct pt_regs *regs)
     ksu_handle_setresuid(old_uid, current_uid().val, current_uid().val);
     return ret;
 }
+
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#include "uapi/supercall.h"
+
+extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+
+long __nocfi ksu_hook_reboot(int orig_nr, const struct pt_regs *regs)
+{
+    int magic1 = (int)PT_REGS_SYSCALL_PARM1(regs);
+    int magic2 = (int)PT_REGS_PARM2(regs);
+    unsigned int cmd = (unsigned int)PT_REGS_PARM3(regs);
+    void __user *arg;
+
+    if (magic1 == (int)KSU_INSTALL_MAGIC1 && magic2 == (int)SUSFS_MAGIC) {
+        arg = (void __user *)PT_REGS_SYSCALL_PARM4(regs);
+        return ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+    }
+
+    return ksu_call_original_syscall(orig_nr, regs);
+}
+#endif
