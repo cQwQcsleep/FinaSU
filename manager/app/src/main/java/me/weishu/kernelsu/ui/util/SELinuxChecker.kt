@@ -7,31 +7,23 @@ import com.topjohnwu.superuser.Shell
  * Safe to call from any thread (IO recommended).
  */
 fun getSELinuxStatusRaw(): String {
-    val shell = runCatching { Shell.Builder.create().build("/system/bin/sh") }.getOrNull()
-        ?: return "Unknown"
-
-    val stdoutList = ArrayList<String>()
-    val stderrList = ArrayList<String>()
-    val result = shell.use {
-        it.newJob().add("getenforce").to(stdoutList, stderrList).exec()
-    }
-    val stdout = stdoutList.joinToString("\n").trim()
-    val stderr = stderrList.joinToString("\n").trim()
-
-    if (result.isSuccess) {
-        return when (stdout) {
-            "Enforcing", "Permissive", "Disabled" -> stdout
-            else -> "Unknown"
+    // Use the root shell (ksu) first: an untrusted app usually cannot exec
+    // /system/bin/sh on modern Android, which made this report Unknown.
+    runCatching {
+        val stdoutList = ArrayList<String>()
+        val stderrList = ArrayList<String>()
+        val result = getRootShell().newJob().add("getenforce").to(stdoutList, stderrList).exec()
+        val stdout = stdoutList.firstOrNull()?.trim() ?: ""
+        if (result.isSuccess) {
+            when (stdout) {
+                "Enforcing", "Permissive", "Disabled" -> return stdout
+            }
         }
+        val stderr = stderrList.firstOrNull()?.trim() ?: ""
+        if (stderr.endsWith("Permission denied")) return "Enforcing"
     }
-
-    return if (stderr.endsWith("Permission denied")) {
-        "Enforcing"
-    } else {
-        "Unknown"
-    }
+    return "Unknown"
 }
-
 /**
  * Switches SELinux between enforcing and permissive via root `setenforce`.
  * Returns true when the command succeeded. Safe to call from any thread (IO recommended).

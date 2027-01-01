@@ -177,11 +177,11 @@ fn run_from_args(args: &[String]) -> Result<()> {
     if let Some(path) = &cli.file {
         let file = File::open(path).with_context(|| format!("Failed to open {path}"))?;
         let reader = BufReader::new(file);
-        if rp
+        let _need_rebuild = rp
             .load_props(reader.lines())
-            .context("Failed to load properties from file")?
-        {
-            eprintln!("resetprop: warning: rebuild is needed!");
+            .context("Failed to load properties from file")?;
+        if let Err(error) = rp.rebuild_all(false) {
+            eprintln!("resetprop: warning: rebuild property areas failed: {error}");
         }
         return Ok(());
     }
@@ -192,6 +192,9 @@ fn run_from_args(args: &[String]) -> Result<()> {
         let deleted = rp.delete(name).context("delete failed")?;
         if !deleted {
             bail!("{name} not found");
+        }
+        if let Ok(ctx) = sys_prop::get_context(name) {
+            let _ = rp.rebuild(&ctx);
         }
         if !cli.rebuild {
             return Ok(());
@@ -223,7 +226,9 @@ fn run_from_args(args: &[String]) -> Result<()> {
                 .set(name, value)
                 .with_context(|| format!("Failed to set {name}"))?
             {
-                eprintln!("resetprop: warning: rebuild is needed!");
+                if let Ok(ctx) = sys_prop::get_context(name) {
+                    let _ = rp.rebuild(&ctx);
+                }
             }
         }
 
@@ -267,12 +272,12 @@ pub fn load_system_prop_file(path: &Path) -> Result<()> {
 
     let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
     let reader = BufReader::new(file);
-    if rp
+    let _need_rebuild = rp
         .load_props(reader.lines())
-        .with_context(|| format!("Failed to load properties from {}", path.display()))?
-    {
+        .with_context(|| format!("Failed to load properties from {}", path.display()))?;
+    if let Err(error) = rp.rebuild_all(false) {
         log::warn!(
-            "warning: after loaded prop file from {}, rebuild is needed!",
+            "warning: failed to rebuild property areas after loading {}: {error}",
             path.display()
         );
     }
