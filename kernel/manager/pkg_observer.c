@@ -40,6 +40,10 @@ static void ksu_track_throne_tw_func(struct callback_head *cb)
     defined(CMD_SUSFS_SET_PRIORITY_UID_FILTER)
     susfs_parse_priority_app_strings();
 #endif
+#if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_KSU_SUSFS_SUS_PATH) &&                                               \
+    defined(CMD_SUSFS_SET_SUS_PATH_UID_FILTER)
+    susfs_parse_sus_path_app_strings();
+#endif
 }
 
 // Never scan from the fsnotify handler: fsnotify_mark_srcu and the rename's dir
